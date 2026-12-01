@@ -32,6 +32,130 @@ class Psr7BridgeTest extends CommonHttpTest
         ], $response->toApiGatewayFormat());
     }
 
+    public function test HTTPS is set for HTTPS requests()
+    {
+        $https = Psr7Bridge::convertRequest(new HttpRequestEvent([
+            'httpMethod' => 'GET',
+            'headers' => ['X-Forwarded-Proto' => 'https'],
+        ]), Context::fake());
+        self::assertSame('on', $https->getServerParams()['HTTPS']);
+
+        $http = Psr7Bridge::convertRequest(new HttpRequestEvent([
+            'httpMethod' => 'GET',
+            'headers' => ['X-Forwarded-Proto' => 'http'],
+        ]), Context::fake());
+        self::assertArrayNotHasKey('HTTPS', $http->getServerParams());
+    }
+
+    /**
+     * @dataProvider provideUrisRejectedByParseUrl
+     */
+    public function test URIs that parse_url rejects are supported(string $path, string $queryString)
+    {
+        $event = new HttpRequestEvent([
+            'version' => '2.0',
+            'requestContext' => ['http' => ['method' => 'GET']],
+            'rawPath' => $path,
+            'rawQueryString' => $queryString,
+        ]);
+        $request = Psr7Bridge::convertRequest($event, Context::fake());
+
+        self::assertSame($path, $request->getUri()->getPath());
+        self::assertSame($queryString, $request->getUri()->getQuery());
+    }
+
+    public static function provideUrisRejectedByParseUrl(): iterable
+    {
+        yield ['/something/bla:1', ''];
+        yield ['/:28017', ''];
+        yield ['/something/bla:1', 'foo=bar'];
+    }
+
+    public function test falsy server params are not dropped()
+    {
+        $event = new HttpRequestEvent([
+            'httpMethod' => 'GET',
+            'headers' => [
+                'Content-Length' => '0',
+                'Authorization' => 'Basic ' . base64_encode('user:'),
+            ],
+        ]);
+        $request = Psr7Bridge::convertRequest($event, Context::fake());
+
+        $serverParams = $request->getServerParams();
+        self::assertSame('0', $serverParams['CONTENT_LENGTH']);
+        self::assertSame('user', $serverParams['PHP_AUTH_USER']);
+        self::assertSame('', $serverParams['PHP_AUTH_PW']);
+    }
+
+    /**
+     * @dataProvider provideMalformedMultipartBodies
+     */
+    public function test malformed multipart bodies are ignored like PHP does(string $contentType, string $body)
+    {
+        $event = new HttpRequestEvent([
+            'httpMethod' => 'POST',
+            'headers' => [
+                'Content-Type' => $contentType,
+            ],
+            'body' => $body,
+        ]);
+        $request = Psr7Bridge::convertRequest($event, Context::fake());
+
+        self::assertNull($request->getParsedBody());
+        self::assertSame([], $request->getUploadedFiles());
+        self::assertSame($body, $request->getBody()->getContents());
+    }
+
+    public function test multipart parts without a name are ignored like PHP does()
+    {
+        $event = new HttpRequestEvent([
+            'httpMethod' => 'POST',
+            'headers' => [
+                'Content-Type' => 'multipart/form-data; boundary=testBoundary',
+            ],
+            'body' => "--testBoundary\r\nContent-Disposition: form-data\r\n\r\nignored\r\n"
+                . "--testBoundary\r\nContent-Disposition: form-data; filename=\"ignored.txt\"\r\n\r\nignored\r\n"
+                . "--testBoundary\r\n\r\nignored\r\n"
+                . "--testBoundary\r\nContent-Disposition: form-data; name=\"foo\"\r\n\r\nbar\r\n"
+                . "--testBoundary--\r\n",
+        ]);
+        $request = Psr7Bridge::convertRequest($event, Context::fake());
+
+        self::assertSame(['foo' => 'bar'], $request->getParsedBody());
+        self::assertSame([], $request->getUploadedFiles());
+    }
+
+    public function test uploaded files are deleted by the cleanup()
+    {
+        $event = new HttpRequestEvent([
+            'httpMethod' => 'POST',
+            'headers' => [
+                'Content-Type' => 'multipart/form-data; boundary=testBoundary',
+            ],
+            'body' => "--testBoundary\r\nContent-Disposition: form-data; name=\"foo\"; filename=\"foo.txt\"\r\n\r\nbar\r\n--testBoundary--\r\n",
+        ]);
+        $request = Psr7Bridge::convertRequest($event, Context::fake());
+        $file = $request->getUploadedFiles()['foo']->getStream()->getMetadata('uri');
+        self::assertFileExists($file);
+
+        Psr7Bridge::cleanupUploadedFiles();
+
+        self::assertFileDoesNotExist($file);
+    }
+
+    public static function provideMalformedMultipartBodies(): array
+    {
+        return [
+            // Sent by browsers for a FormData with no fields
+            'empty form' => ['multipart/form-data; boundary=testBoundary', "--testBoundary--\r\n"],
+            'empty body' => ['multipart/form-data; boundary=testBoundary', ''],
+            'no closing boundary' => ['multipart/form-data; boundary=testBoundary', "--testBoundary\r\nContent-Disposition: form-data; name=\"foo\"\r\n\r\nbar\r\n"],
+            'no boundary in the content type' => ['multipart/form-data', "--testBoundary\r\nContent-Disposition: form-data; name=\"foo\"\r\n\r\nbar\r\n--testBoundary--\r\n"],
+            'nested multipart/mixed part' => ['multipart/form-data; boundary=testBoundary', "--testBoundary\r\nContent-Disposition: form-data; name=\"foo\"\r\nContent-Type: multipart/mixed; boundary=nested\r\n\r\n--nested\r\nContent-Disposition: file; filename=\"foo.txt\"\r\n\r\nbar\r\n--nested--\r\n\r\n--testBoundary--\r\n"],
+        ];
+    }
+
     protected function fromFixture(string $file): void
     {
         $event = new HttpRequestEvent(json_decode(file_get_contents($file), true, 512, JSON_THROW_ON_ERROR));

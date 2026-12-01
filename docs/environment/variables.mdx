@@ -1,7 +1,8 @@
-import { Callout } from 'nextra/components';
-import { NextSeo } from 'next-seo';
+---
+description: "Define environment variables for your Bref application."
+---
 
-<NextSeo description="Define environment variables for your Bref application." />
+import { Tabs } from '../../../src/components/Tabs';
 
 # Environment variables
 
@@ -30,9 +31,9 @@ functions:
             MY_VARIABLE: 'my value'
 ```
 
-<Callout type="warning">
-    Do not store secret values in `serverless.yml` directly. Check out the next section to handle secrets.
-</Callout>
+> [!WARNING]
+>
+> Do not store secret values in `serverless.yml` directly. Check out the next section to handle secrets.
 
 ## Secrets
 
@@ -42,25 +43,56 @@ Instead, you can use the [SSM parameter store](https://docs.aws.amazon.com/syste
 
 ### Creating secrets
 
-To create a parameter, you can do it via the [AWS SSM console](https://console.aws.amazon.com/systems-manager/parameters) or the [Bref Dashboard](https://dashboard.bref.sh/):
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
+        Create secrets via [Bref Cloud](https://bref.cloud).
 
-![](./variables-create-secret.png)
+        If you have **not** deployed the application yet, go to the root "Secrets" section in Bref Cloud and create a new secret there ([bref.cloud/secrets/create](https://bref.cloud/secrets/create)). Provide the target application and environment name when creating the secret.
 
-You can also do it in the CLI via the following command:
+        If you have already deployed the application, open the application in Bref Cloud, go to a specific environment, and create a new secret under the "Secrets" tab:
 
-```bash
-aws ssm put-parameter --region us-east-1 --name '/my-app/my-parameter' --type String --value 'mysecretvalue'
-```
+        ![](./variables-create-secret.png)
 
-On Windows, the first part of the path needs to be double slashes and all subsequent forward slashes changed to backslashes:
+        You can also run the `bref secret:create` command in your terminal:
 
-```bash
-aws ssm put-parameter --region us-east-1 --name '//my-app\my-parameter' --type String --value 'mysecretvalue'
-```
+        ```bash
+        bref secret:create
+        ```
 
-It is recommended to prefix the parameter name with your application name, for example: `/my-app/my-parameter`.
+        You can also run the command outside of a project: `bref secret:create --app=app-name --env=env-name --team=team-slug`.
 
-SSM also allows to store a SecureString parameter, which is encrypted with AWS KMS. To use a SecureString, simply change the `--type` argument to `--type SecureString`. Bref takes care of decrypting the value.
+        If the environment is not deployed yet, the command needs the AWS account and region to deploy to. By default, it uses the region set in `serverless.yml` (`provider.region`) and the team's AWS account if there is only one. Set them with `--region` and `--aws-account` (the name of the AWS account in Bref Cloud) otherwise, for example in CI:
+
+        ```bash
+        bref secret:create APP_KEY "$APP_KEY" --env=prod --region=eu-west-3 --aws-account=production --no-interaction
+        ```
+
+        Bref Cloud stores the secret as an SSM parameter in your AWS account, named `/<app>/<environment>/<secret-name>`. It is not injected into your application automatically: reference it in `serverless.yml`, as explained in [Retrieving secrets](#retrieving-secrets) below. For example:
+
+        ```yml filename="serverless.yml"
+        provider:
+            environment:
+                APP_KEY: ${ssm:/my-app/${sls:stage}/APP_KEY}
+        ```
+    </Tabs.Tab>
+    <Tabs.Tab>
+        Create a parameter via the [AWS SSM console](https://console.aws.amazon.com/systems-manager/parameters) or the `aws` CLI:
+
+        ```bash
+        aws ssm put-parameter --region us-east-1 --name '/my-app/my-parameter' --type String --value 'mysecretvalue'
+        ```
+
+        In Git Bash on Windows, the first part of the path needs to be double slashes and all subsequent forward slashes changed to backslashes (or set `MSYS_NO_PATHCONV=1`):
+
+        ```bash
+        aws ssm put-parameter --region us-east-1 --name '//my-app\my-parameter' --type String --value 'mysecretvalue'
+        ```
+
+        It is recommended to prefix the parameter name with your application name, for example: `/my-app/my-parameter`.
+
+        SSM also allows storing a SecureString parameter, which is encrypted with AWS KMS. To use a SecureString, simply change the `--type` argument to `--type SecureString`. Bref takes care of decrypting the value.
+    </Tabs.Tab>
+</Tabs>
 
 ### Retrieving secrets
 
@@ -71,7 +103,7 @@ You can inject a secret in an environment variable:
 
 #### At deployment time
 
-Use the [`${ssm:<parameter>}` syntax](https://serverless.com/blog/serverless-secrets-api-keys/) to have the variable be replaced by the secret value on deployment:
+Use the [`${ssm:<parameter>}` syntax](https://github.com/oss-serverless/osls/blob/4.x/docs/guides/variables.md#reference-variables-using-the-ssm-parameter-store) to have the variable be replaced by the secret value on deployment:
 
 ```yml filename="serverless.yml"
 provider:
@@ -119,7 +151,9 @@ provider:
                     #Resource: '*'
 ```
 
-On a cold start, Bref automatically checks all environment variables that start with `bref-ssm:` and will resolve the values by calling the AWS SSM API. It adds a very small latency overhead for the first request (note: all SSM values are fetched in a single API call).
+On a cold start, Bref automatically checks all environment variables that start with `bref-ssm:` and will resolve the values by calling the AWS SSM API. It adds a very small latency overhead for the first request (SSM values are fetched in batches of 10 parameters, in parallel).
+
+If the parameter is a SecureString encrypted with your own KMS key (instead of the default AWS managed key), also allow the `kms:Decrypt` action on that key.
 
 Advantages:
 
@@ -136,11 +170,19 @@ Disadvantages:
 As an alternative, you can store secrets in [AWS Secrets Manager](https://aws.amazon.com/secrets-manager/). This solution, while very similar to SSM, will provide:
 
 - better permission management using IAM
-- JSON values, allowing to store multiple values in one parameter
+- JSON values, allowing you to store multiple values in one parameter
 
 However, Secrets Manager is not free: [pricing details](https://aws.amazon.com/secrets-manager/pricing/).
 
 SSM is good enough for most projects.
+
+## Variables set by Bref
+
+Bref sets these environment variables on all functions:
+
+- `BREF_STACK_NAME`: the name of the CloudFormation stack, for example `my-app-prod`. Laravel applications can read it with `config('bref.stack_name')`.
+
+AWS Lambda also sets [its own variables](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-runtime), like `AWS_REGION` or `AWS_LAMBDA_FUNCTION_NAME`.
 
 ## Local development
 
@@ -159,4 +201,4 @@ serverless bref:local -f <function>
 
 While this page mentions environment variables, `serverless.yml` allows other types of variables to be used.
 
-Read the [`serverless.yml` variables](https://serverless.com/framework/docs/providers/aws/guide/variables/) documentation to learn more.
+Read the [`serverless.yml` variables](https://github.com/oss-serverless/osls/blob/4.x/docs/guides/variables.md) documentation to learn more.

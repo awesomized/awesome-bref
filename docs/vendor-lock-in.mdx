@@ -1,7 +1,7 @@
-import { NextSeo } from 'next-seo';
-import { Callout } from 'nextra/components';
+---
+description: "Is there vendor lock-in from using Bref and AWS Lambda?"
+---
 
-<NextSeo description="Is there vendor lock-in from using Bref and AWS Lambda?" />
 
 # AWS Lambda vendor lock-in
 
@@ -18,7 +18,7 @@ Bref provides abstractions that make your code run like it would on any traditio
 For existing (or legacy) applications, the main changes are usually about **making applications "cloud-ready"**. This means preparing your code to run distributed across multiple servers:
 
 - Storing sessions in a central place (e.g. the database or Redis) instead of the local filesystem
-- Send logs to a central place (AWS CloudWatch) instead of local files
+- Sending logs to a central place (AWS CloudWatch) instead of local files
 - Using centralized caching (e.g. Redis) instead of local file caching
 - Storing files on cloud storage (e.g. S3) instead of the local filesystem
 - Hosting the database on a separate server (e.g. RDS) instead of using SQLite or running MySQL on the same server as the application
@@ -32,6 +32,10 @@ The reason this is made easy is a combination of both native framework features 
 - Frameworks can easily switch between different storage and caching backends
 - Bref preconfigures logs to be sent to CloudWatch
 - Bref provides SQS + Lambda runtime integrations for Symfony Messenger and Laravel Queues
+
+## Bref Cloud
+
+Bref Cloud deploys the same `serverless.yml` configuration to your own AWS account, as standard CloudFormation stacks. If you stop using Bref Cloud, your applications keep running, and you can deploy them with the [`serverless` CLI](/docs/setup) instead of `bref deploy`.
 
 ## Choosing vendor lock-in
 

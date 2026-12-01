@@ -43,7 +43,7 @@ final class FpmHandler extends HttpHandler
      */
     private const SIGTERM = 15;
 
-    private ?Client $client;
+    private ?Client $client = null;
     private UnixDomainSocket $connection;
     private string $handler;
     private string $configFile;
@@ -77,8 +77,21 @@ final class FpmHandler extends HttpHandler
          * --allow-to-run-as-root: in a Lambda context, we need to run as root
          * --nodaemonize: we want to keep control of the process
          * --force-stderr: force logs to be sent to stderr, which will allow us to send them to CloudWatch
+         * TODO set `max_execution_time` to the timeout of the Lambda function?
          */
-        $resource = @proc_open(['php-fpm', '--allow-to-run-as-root', '--nodaemonize', '--force-stderr', '--fpm-config', $this->configFile], [], $pipes);
+        $resource = @proc_open([
+            'php-fpm',
+            '--allow-to-run-as-root',
+            '--nodaemonize',
+            '--force-stderr',
+            '--fpm-config',
+            $this->configFile,
+            // This setting is enabled by default for CLI invocations because it
+            // improves performance. We disable if it for PHP-FPM manually
+            // because it tanks performance by essentially disabling opcache
+            '-d',
+            'opcache.file_cache_only=0',
+        ], [], $pipes);
 
         if (! is_resource($resource)) {
             throw new RuntimeException('PHP-FPM failed to start');
@@ -137,7 +150,9 @@ final class FpmHandler extends HttpHandler
             $response = $this->client->readResponse($socketId, $timeoutDelayInMs);
         } catch (TimedoutException) {
             $invocationId = $context->getAwsRequestId();
-            echo "$invocationId The PHP script timed out. Bref will now restart PHP-FPM to start from a clean slate and flush the PHP logs.\nTimeouts can happen for example when trying to connect to a remote API or database, if this happens continuously check for those.\nIf you are using a RDS database, read this: https://bref.sh/docs/environment/database.html#accessing-the-internet\n";
+            echo "$invocationId The PHP script timed out. Bref will now restart PHP-FPM to start from a clean slate and flush the PHP logs. "
+                . 'Timeouts can happen for example when trying to connect to a remote API or database, if this happens continuously check for those. '
+                . "If you are using a RDS database, read this: https://bref.sh/docs/environment/database#vpc-databases-private-network\n";
 
             /**
              * Restart FPM so that the blocked script is 100% terminated and that its logs are flushed to stderr.
@@ -174,17 +189,18 @@ final class FpmHandler extends HttpHandler
             throw new FastCgiCommunicationFailed;
         }
 
-        $responseHeaders = $this->getResponseHeaders($response);
-
-        // Extract the status code
-        if (isset($responseHeaders['status'])) {
-            $status = (int) (is_array($responseHeaders['status']) ? $responseHeaders['status'][0] : $responseHeaders['status']);
-            unset($responseHeaders['status']);
+        // PHP-FPM sends no output when it fails to start the request, such as running out of memory parsing the body
+        if ($response->getOutput() === '') {
+            throw new FastCgiCommunicationFailed('PHP-FPM failed to start the request, the PHP-FPM logs contain the error');
         }
+
+        $responseHeaders = $this->getResponseHeaders($response);
+        // The status code is returned separately, it is not an HTTP header
+        unset($responseHeaders['status']);
 
         $this->ensureStillRunning();
 
-        return new HttpResponse($response->getBody(), $responseHeaders, $status ?? 200);
+        return new HttpResponse($response->getBody(), $responseHeaders, $response->getStatusCode());
     }
 
     /**
@@ -242,7 +258,14 @@ final class FpmHandler extends HttpHandler
         $request->setCustomVar('PATH_INFO', $event->getPath());
         $request->setCustomVar('QUERY_STRING', $event->getQueryString());
         $request->setCustomVar('LAMBDA_INVOCATION_CONTEXT', json_encode($context, JSON_THROW_ON_ERROR));
+        // Same variables as in the other runtimes, see LambdaRuntime::processNextEvent()
+        $request->setCustomVar('LAMBDA_REQUEST_ID', $context->getAwsRequestId());
+        $request->setCustomVar('_X_AMZN_TRACE_ID', $context->getTraceId());
         $request->setCustomVar('LAMBDA_REQUEST_CONTEXT', json_encode($event->getRequestContext(), JSON_THROW_ON_ERROR));
+
+        if ($event->isHttps()) {
+            $request->setCustomVar('HTTPS', 'on');
+        }
 
         $contentType = $event->getContentType();
         if ($contentType) {

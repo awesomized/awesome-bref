@@ -1,28 +1,71 @@
-import { Callout } from 'nextra/components';
+import { Tabs } from '../../../src/components/Tabs';
+
 
 # Local development for functions
 
 It is possible to run **event-driven functions** locally.
 
-<Callout>
-    To run **HTTP applications** (like Laravel or Symfony) locally, read [Local development for HTTP applications](../local-development.mdx) instead.
-</Callout>
+> [!TIP]
+>
+> To run **HTTP applications** (like Laravel or Symfony) locally, read [Local development for HTTP applications](../local-development.mdx) instead.
 
-## With Serverless Framework
+## Running functions locally
 
-The `serverless bref:local` command invokes your [PHP functions](/docs/runtimes/function.md) locally, using PHP installed on your machine. You can provide an event if your function expects one.
-
-<Callout type="info">
-    The `serverless bref:local` command is a simpler alternative to the native `serverless invoke local` command, which tries to run PHP using Docker with very little success. Use `serverless bref:local` instead of `serverless invoke local`.
-</Callout>
+The `vendor/bin/bref-local` command invokes your [PHP functions](/docs/runtimes/function.mdx) locally, using PHP installed on your machine. It works whether you deploy with Bref Cloud, the serverless CLI, or another tool. You can provide an event if your function expects one.
 
 For example, given this function:
 
 ```php filename="my-function.php"
-return function (array $event) {
+<?php
+
+require __DIR__ . '/vendor/autoload.php';
+
+return function ($event) {
     return 'Hello ' . ($event['name'] ?? 'world');
 };
 ```
+
+You can invoke it with or without event data:
+
+```bash
+$ vendor/bin/bref-local <handler> <event-data>
+
+# For example
+$ vendor/bin/bref-local my-function.php
+START
+END Duration: 1 ms Max Memory Used: 1 MB
+
+"Hello world"
+
+# With JSON event data
+$ vendor/bin/bref-local my-function.php '{"name": "Jane"}'
+START
+END Duration: 1 ms Max Memory Used: 1 MB
+
+"Hello Jane"
+
+# With a path to a file containing a JSON event
+$ vendor/bin/bref-local --path event.json my-function.php
+```
+
+The result returned by the function is displayed encoded as JSON, after the logs of the invocation.
+
+If your handler is a class [retrieved from the Laravel or Symfony container](/docs/runtimes/function.mdx#di-container-integration), use the class name as the handler:
+
+```bash
+$ vendor/bin/bref-local 'App\MyHandler' '{"name": "Jane"}'
+```
+
+> [!WARNING]
+>
+> On Windows PowerShell, you must escape the "double quote" char if you write JSON directly in the CLI. Example:
+> ```bash
+> $ vendor/bin/bref-local my-function.php '{\"name\": \"Bill\"}'
+> ```
+
+### With the serverless CLI
+
+If you use `serverless.yml`, the `serverless bref:local` command is a shortcut that finds the handler from the function name:
 
 ```yml filename="serverless.yml"
 # ...
@@ -30,75 +73,42 @@ return function (array $event) {
 functions:
     hello:
         handler: my-function.php
-        runtime: php-81
+        runtime: php-84
 ```
-
-You can invoke it with or without event data:
 
 ```bash
 $ serverless bref:local -f hello
-Hello world
 
 # With JSON event data
 $ serverless bref:local -f hello --data '{"name": "Jane"}'
-Hello Jane
 
 # With JSON in a file
 $ serverless bref:local -f hello --path=event.json
-Hello Jane
 ```
 
-<Callout type="warning">
-    On Windows PowerShell, you must escape the "double quote" char if you write JSON directly in the CLI. Example:
-    ```bash
-    $ serverless bref:local -f hello --data '{\"name\": \"Bill\"}'
-    ```
-</Callout>
+> [!NOTE]
+>
+> The `serverless bref:local` command is a simpler alternative to the native `serverless invoke local` command, which tries to run PHP using Docker with very little success. Use `serverless bref:local` instead of `serverless invoke local`.
 
-The `serverless bref:local` command runs using the local PHP installation. If you prefer to use **Docker**, check out the "Without Serverless Framework" section below.
-
-## Without Serverless Framework
-
-If you do not use `serverless.yml` but something else, like SAM/AWS CDK/Terraform, use the `vendor/bin/bref-local` command instead:
-
-```bash
-$ vendor/bin/bref-local <handler> <event-data>
-
-# For example
-$ vendor/bin/bref-local my-function.php
-Hello world
-
-# With JSON event data
-$ vendor/bin/bref-local my-function.php '{"name": "Jane"}'
-Hello Jane
-
-# With a path to a file containing a JSON event.
-$cat event.json
-{
-    "name": "Alex"
-}
-$ vendor/bin/bref-local --path event.json my-function.php
-Hello Alex
-```
+These commands run using the local PHP installation. If you prefer to use **Docker**, check out the "With Docker" section below.
 
 ## With Docker
 
 If you want to run your function in Docker:
 
 ```bash
-$ docker run --rm -it --entrypoint= -v $(PWD):/var/task:ro bref/php-81:2 vendor/bin/bref-local my-function.php
+$ docker run --rm -it --entrypoint= -v $(pwd):/var/task:ro bref/php-84:3 vendor/bin/bref-local my-function.php
 
-# You can also use the `dev` images for a simpler command (and Xdebug and Blackfire in the image):
-$ docker run --rm -it -v $(PWD):/var/task:ro bref/php-81-fpm-dev:2 vendor/bin/bref-local my-function.php
+# You can also use the `dev` images for a simpler command (and Xdebug in the image):
+$ docker run --rm -it -v $(pwd):/var/task:ro bref/php-84-dev:3 vendor/bin/bref-local my-function.php
 ```
 
 You can also use Docker Compose, like described in [Local development for HTTP applications](../local-development.mdx):
 
 ```yml filename="docker-compose.yml"
-version: "3.5"
 services:
     app:
-        image: bref/php-81-fpm-dev:2
+        image: bref/php-84-dev:3
         volumes:
             - .:/var/task
 ```
@@ -106,11 +116,185 @@ services:
 Then run functions:
 
 ```bash
-$ docker-compose run app vendor/bin/bref-local my-function.php
+$ docker compose run app vendor/bin/bref-local my-function.php
 ```
+
+## Sample events
+
+Handlers like `SqsHandler`, `S3Handler` or `EventBridgeHandler` expect the event that AWS sends, for example an SQS event must contain `Records`. Save a sample event in a JSON file, adapt it (message body, bucket name, object key…), and pass it with `--path`:
+
+```bash
+$ vendor/bin/bref-local --path events/sqs.json my-function.php
+
+# With the serverless CLI
+$ serverless bref:local -f worker --path events/sqs.json
+```
+
+Here are short sample events for the most common event sources:
+
+<Tabs items={['SQS', 'S3', 'EventBridge', 'SNS', 'DynamoDB', 'API Gateway']}>
+<Tabs.Tab>
+    ```json filename="events/sqs.json"
+    {
+        "Records": [
+            {
+                "messageId": "059f36b4-87a3-44ab-83d2-661975830a7d",
+                "receiptHandle": "AQEBwJnKyrHigUMZj6rYigCgxlaS3SLy0a...",
+                "body": "{\"orderId\": 1234}",
+                "attributes": {
+                    "ApproximateReceiveCount": "1",
+                    "SentTimestamp": "1545082649183",
+                    "SenderId": "AIDAIENQZJOLO23YVJ4VO",
+                    "ApproximateFirstReceiveTimestamp": "1545082649185"
+                },
+                "messageAttributes": {},
+                "eventSource": "aws:sqs",
+                "eventSourceARN": "arn:aws:sqs:us-east-1:123456789012:my-queue",
+                "awsRegion": "us-east-1"
+            }
+        ]
+    }
+    ```
+</Tabs.Tab>
+<Tabs.Tab>
+    ```json filename="events/s3.json"
+    {
+        "Records": [
+            {
+                "eventVersion": "2.1",
+                "eventSource": "aws:s3",
+                "awsRegion": "us-east-1",
+                "eventTime": "2019-08-05T15:30:00.000Z",
+                "eventName": "ObjectCreated:Put",
+                "s3": {
+                    "bucket": {
+                        "name": "my-bucket",
+                        "arn": "arn:aws:s3:::my-bucket"
+                    },
+                    "object": {
+                        "key": "uploads/photo.jpg",
+                        "size": 1024,
+                        "eTag": "d41d8cd98f00b204e9800998ecf8427e"
+                    }
+                }
+            }
+        ]
+    }
+    ```
+</Tabs.Tab>
+<Tabs.Tab>
+    ```json filename="events/eventbridge.json"
+    {
+        "version": "0",
+        "id": "53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa",
+        "detail-type": "OrderCreated",
+        "source": "myapp.orders",
+        "account": "123456789012",
+        "time": "2015-10-08T16:53:06Z",
+        "region": "us-east-1",
+        "resources": [],
+        "detail": {
+            "orderId": 1234
+        }
+    }
+    ```
+</Tabs.Tab>
+<Tabs.Tab>
+    ```json filename="events/sns.json"
+    {
+        "Records": [
+            {
+                "EventVersion": "1.0",
+                "EventSubscriptionArn": "arn:aws:sns:us-east-1:123456789012:my-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+                "EventSource": "aws:sns",
+                "Sns": {
+                    "Type": "Notification",
+                    "MessageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
+                    "TopicArn": "arn:aws:sns:us-east-1:123456789012:my-topic",
+                    "Subject": "Order created",
+                    "Message": "{\"orderId\": 1234}",
+                    "Timestamp": "2019-01-02T12:45:07.000Z",
+                    "MessageAttributes": {}
+                }
+            }
+        ]
+    }
+    ```
+</Tabs.Tab>
+<Tabs.Tab>
+    ```json filename="events/dynamodb.json"
+    {
+        "Records": [
+            {
+                "eventID": "1",
+                "eventName": "INSERT",
+                "eventVersion": "1.1",
+                "eventSource": "aws:dynamodb",
+                "awsRegion": "us-east-1",
+                "dynamodb": {
+                    "Keys": {
+                        "Id": { "N": "101" }
+                    },
+                    "NewImage": {
+                        "Id": { "N": "101" },
+                        "Message": { "S": "New item!" }
+                    },
+                    "SequenceNumber": "111",
+                    "SizeBytes": 26,
+                    "StreamViewType": "NEW_AND_OLD_IMAGES"
+                },
+                "eventSourceARN": "arn:aws:dynamodb:us-east-1:123456789012:table/my-table/stream/2024-01-01T00:00:00.000"
+            }
+        ]
+    }
+    ```
+</Tabs.Tab>
+<Tabs.Tab>
+    An HTTP API (payload format 2.0) request, for `HttpHandler` and `Psr15Handler` handlers:
+
+    ```json filename="events/http.json"
+    {
+        "version": "2.0",
+        "routeKey": "$default",
+        "rawPath": "/hello",
+        "rawQueryString": "name=Jane",
+        "headers": {
+            "accept": "application/json",
+            "host": "abcdef1234.execute-api.us-east-1.amazonaws.com",
+            "x-forwarded-proto": "https"
+        },
+        "queryStringParameters": {
+            "name": "Jane"
+        },
+        "requestContext": {
+            "accountId": "123456789012",
+            "apiId": "abcdef1234",
+            "domainName": "abcdef1234.execute-api.us-east-1.amazonaws.com",
+            "http": {
+                "method": "GET",
+                "path": "/hello",
+                "protocol": "HTTP/1.1",
+                "sourceIp": "203.0.113.1",
+                "userAgent": "curl/8.7.1"
+            },
+            "requestId": "JTHoQgr2oAMEPMg=",
+            "stage": "$default",
+            "timeEpoch": 1574621708700
+        },
+        "isBase64Encoded": false
+    }
+    ```
+</Tabs.Tab>
+</Tabs>
+
+For other event sources, or the complete events:
+
+- the **Test** tab of a function in the Lambda console has event templates for most event sources,
+- the AWS SAM CLI generates events, for example `sam local generate-event s3 put --bucket my-bucket > events/s3.json` (run `sam local generate-event` to list them),
+- Bref's [test fixtures](https://github.com/brefphp/bref/tree/master/tests/Event) contain events for every event source supported by Bref, including Kinesis, Kafka and WebSocket events.
 
 ## API Gateway local development
 
-If you build HTTP applications with [API Gateway HTTP events](../function/handlers.md#api-gateway-http-events), `serverless bref:local` is a bit unpractical because you need to manually craft HTTP events in JSON.
+If you build HTTP applications with [PSR-15 handlers and the event-driven function runtime](/docs/use-cases/http/advanced-use-cases.mdx#with-the-event-driven-function-runtime), `bref-local` is a bit impractical because you need to manually craft HTTP events in JSON.
 
-Instead, you can use the [`bref/dev-server`](https://github.com/brefphp/dev-server) package to emulate API Gateway locally.
+Instead, you can use the [`bref/dev-server`](https://github.com/brefphp/dev-server) package to emulate API Gateway locally. Note that `bref/dev-server` requires `symfony/console` 6 or lower: it cannot be installed in projects that use `symfony/console` 7 or greater (for example Laravel 11 and later, or Symfony 7 and later).
