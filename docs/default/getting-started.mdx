@@ -1,10 +1,12 @@
-import { Cards, Card, Tabs, Tab } from 'nextra/components';
-// Path relative to the copy in the `website/` folder
-import { LaravelIcon } from '../../../components/icons/LaravelIcon';
-import { SymfonyIcon } from '../../../components/icons/SymfonyIcon';
-import { NextSeo } from 'next-seo';
+---
+description: "Run PHP serverless on AWS Lambda using Bref."
+---
 
-<NextSeo description="Run PHP serverless on AWS Lambda using Bref." />
+import { Cards } from 'nextra/components';
+import { Tabs } from '../../../src/components/Tabs';
+// Path relative to the copy in the `website/` folder
+import { LaravelIcon } from '../../../src/components/icons/LaravelIcon';
+import { SymfonyIcon } from '../../../src/components/icons/SymfonyIcon';
 
 # Getting started - Bref with any framework
 
@@ -13,8 +15,8 @@ This guide will help you deploy your first PHP application on AWS Lambda. The in
 If you are using Laravel or Symfony, check out the dedicated guides instead:
 
 <Cards num={2}>
-    <Card icon={<LaravelIcon />} title="Get started with Laravel" arrow="true" href="/docs/laravel/getting-started" />
-    <Card icon={<SymfonyIcon />} title="Get started with Symfony" arrow="true" href="/docs/symfony/getting-started" />
+    <Cards.Card icon={<LaravelIcon />} title="Get started with Laravel" arrow="true" href="/docs/laravel/getting-started" />
+    <Cards.Card icon={<SymfonyIcon />} title="Get started with Symfony" arrow="true" href="/docs/symfony/getting-started" />
 </Cards>
 
 ## Setup
@@ -27,33 +29,27 @@ Next, in an empty directory, install Bref using Composer:
 composer require bref/bref
 ```
 
-Make sure that the version of Bref that was installed is 1.0 or greater.
-
-Then let's start by initializing a new project by running:
-
-```bash
-vendor/bin/bref init
-```
-
-Accept all the defaults by pressing "Enter". The following files will be created in your project:
-
-- `index.php` contains the code of your application
-- `serverless.yml` contains the configuration for deploying on AWS
-
-You are free to edit `index.php`.
-
-To deploy an existing application, you can delete `index.php` and edit `serverless.yml` to point to your existing index file (for example it may be another file like `public/index.php`). You can also create the `serverless.yml` file manually:
+Then, create a `serverless.yml` file. This file will describe how to deploy your application.
 
 ```yml filename="serverless.yml"
-service: app
+service: app # your application name (lowercase without spaces)
+
+bref:
+    # Uncomment and set your team slug if you are using Bref Cloud (`bref teams` lists them)
+    #team: my-team
+
 provider:
     name: aws
-    region: us-east-1
+    region: us-east-1 # AWS region to deploy to
+    environment: # Environment variables
+        APP_ENV: prod
 
 functions:
     web:
+        # `index.php` is the entrypoint of your application
         handler: index.php
-        runtime: php-81-fpm
+        runtime: php-84-fpm
+        timeout: 28 # in seconds (API Gateway HTTP APIs have a max timeout of 30 seconds)
         events:
             -   httpApi: '*'
 
@@ -66,21 +62,36 @@ plugins:
     - ./vendor/bref/bref
 ```
 
+If your `index.php` entrypoint is in a different folder, feel free to adjust the `handler` key. For example if it is in `public/index.php`:
+
+```yml
+        handler: public/index.php
+```
+
+If this is a new application, you can create a very simple `index.php` file to test things out, for example:
+
+```php
+<?php
+echo 'Hello world!';
+```
+
+You will also want to add `.serverless` to your `.gitignore`.
+
 ## Deployment
 
 To deploy, run:
 
-<Tabs items={['Serverless CLI', 'Bref Cloud']}>
-    <Tab>
-        ```bash
-        serverless deploy
-        ```
-    </Tab>
-    <Tab>
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
         ```bash
         bref deploy
         ```
-    </Tab>
+    </Tabs.Tab>
+    <Tabs.Tab>
+        ```bash
+        serverless deploy
+        ```
+    </Tabs.Tab>
 </Tabs>
 
 Once the command finishes, it should print a URL like this one:
@@ -93,11 +104,11 @@ Open this URL and you should see your application: `index.php` is running on Lam
 
 Congrats on creating your first serverless application 🎉
 
-To learn more about deployments, head over the [Deployment guide](../deploy.mdx).
+To learn more about deployments, head over to the [Deployment guide](../deploy.mdx).
 
 ## Troubleshooting
 
-In case your application is showing a blank page after being deployed, [have a look at the logs](../environment/logs.md).
+In case your application is showing a blank page after being deployed, [have a look at the logs](../environment/logs.mdx).
 
 ## Website assets
 

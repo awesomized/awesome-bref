@@ -3,6 +3,7 @@
 namespace Bref\Test\FpmRuntime;
 
 use Bref\Context\Context;
+use Bref\FpmRuntime\FastCgi\FastCgiCommunicationFailed;
 use Bref\FpmRuntime\FastCgi\Timeout;
 use Bref\FpmRuntime\FpmHandler;
 use Bref\Test\HttpRequestProxyTest;
@@ -30,7 +31,7 @@ class FpmHandlerTest extends TestCase implements HttpRequestProxyTest
         ob_end_clean();
     }
 
-    public function provide API Gateway versions(): array
+    public static function provide API Gateway versions(): array
     {
         return [
             'v1' => [1],
@@ -286,6 +287,39 @@ class FpmHandlerTest extends TestCase implements HttpRequestProxyTest
         ]);
     }
 
+    public function test HTTPS is set for HTTPS requests()
+    {
+        $event = [
+            'version' => '1.0',
+            'httpMethod' => 'GET',
+            'path' => '/',
+            'headers' => [
+                'X-Forwarded-Proto' => 'https',
+            ],
+        ];
+        $this->assertGlobalVariables($event, [
+            '$_GET' => [],
+            '$_POST' => [],
+            '$_FILES' => [],
+            '$_COOKIE' => [],
+            '$_REQUEST' => [],
+            '$_SERVER' => [
+                'REQUEST_URI' => '/',
+                'PHP_SELF' => '/',
+                'PATH_INFO' => '/',
+                'REQUEST_METHOD' => 'GET',
+                'QUERY_STRING' => '',
+                'HTTP_X_FORWARDED_PROTO' => 'https',
+                'HTTPS' => 'on',
+                'CONTENT_LENGTH' => '0',
+                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                'LAMBDA_INVOCATION_CONTEXT' => json_encode($this->fakeContext),
+                'LAMBDA_REQUEST_CONTEXT' => '[]',
+            ],
+            'HTTP_RAW_BODY' => '',
+        ]);
+    }
+
     /**
      * @dataProvider provide API Gateway versions
      */
@@ -480,7 +514,7 @@ class FpmHandlerTest extends TestCase implements HttpRequestProxyTest
         ]);
     }
 
-    public function provideHttpMethodsWithRequestBodySupport(): array
+    public static function provideHttpMethodsWithRequestBodySupport(): array
     {
         return [
             'POST v1' => [
@@ -883,12 +917,6 @@ Year,Make,Model
             'HTTP_RAW_BODY' => '',
         ];
 
-        if (\PHP_VERSION_ID < 80100) {
-            // full_path was introduced in PHP 8.1, remove it for lower versions
-            unset($expectedGlobalVariables['$_FILES']['foo']['full_path']);
-            unset($expectedGlobalVariables['$_FILES']['bar']['full_path']);
-        }
-
         $this->assertGlobalVariables($event, $expectedGlobalVariables);
     }
 
@@ -1139,7 +1167,7 @@ Year,Make,Model
         self::assertEquals($expectedStatusCode, $statusCode);
     }
 
-    public function provideStatusCodes(): array
+    public static function provideStatusCodes(): array
     {
         return [[200], [301], [302], [400], [401], [403], [404], [500], [504]];
     }
@@ -1179,7 +1207,7 @@ Year,Make,Model
     {
         $cookieHeader = $this->get('cookies.php')['headers']['Set-Cookie'];
 
-        // Dependending on the PHP version the date formatting is slightly different
+        // Depending on the PHP version the date formatting is slightly different
         $cookieHeader = str_replace('12 Jan 2018', '12-Jan-2018', $cookieHeader);
 
         self::assertEquals('MyCookie=MyValue; expires=Fri, 12-Jan-2018 08:32:03 GMT; Max-Age=0; path=/hello/; domain=example.com; secure; HttpOnly', $cookieHeader);
@@ -1193,7 +1221,7 @@ Year,Make,Model
             'multiValueHeaders' => [],
         ])['multiValueHeaders']['Set-Cookie'];
 
-        // Dependending on the PHP version the date formatting is slightly different
+        // Depending on the PHP version the date formatting is slightly different
         $cookieHeader[0] = str_replace('12 Jan 2018', '12-Jan-2018', $cookieHeader[0]);
         $cookieHeader[1] = str_replace('12 Jan 2018', '12-Jan-2018', $cookieHeader[1]);
 
@@ -1227,6 +1255,9 @@ Year,Make,Model
             ], $this->fakeContext);
             $this->fail('No exception was thrown');
         } catch (Timeout $e) {
+            // A single line starting with the request ID: Lambda turns each line into a separate log event
+            self::assertMatchesRegularExpression('/^abc The PHP script timed out\. [^\n]+\n$/', ob_get_contents());
+
             // PHP-FPM should work after that
             $statusCode = $this->fpm->handle([
                 'version' => '1.0',
@@ -1257,6 +1288,33 @@ Year,Make,Model
             $this->markTestSkipped('We can no longer test this since proc_open skips output buffering, we cannot capture the logs');
 //            $logs = ob_get_contents();
 //            self::assertStringContainsString('This is a log message', $logs);
+        }
+    }
+
+    public function test requests that FPM fails to start are reported as errors()
+    {
+        $this->fpm = new FpmHandler(__DIR__ . '/fixtures/request.php', __DIR__ . '/fixtures/php-fpm-low-memory.conf');
+        $this->fpm->start();
+
+        try {
+            $this->fpm->handle([
+                'version' => '1.0',
+                'httpMethod' => 'POST',
+                'headers' => [
+                    'Content-Type' => 'application/x-www-form-urlencoded',
+                ],
+                'body' => implode('&', array_map(fn (int $i) => "a{$i}[]=1", range(1, 50000))),
+            ], $this->fakeContext);
+            $this->fail('No exception was thrown');
+        } catch (FastCgiCommunicationFailed $e) {
+            self::assertSame('PHP-FPM failed to start the request, the PHP-FPM logs contain the error', $e->getMessage());
+
+            // PHP-FPM should work after that
+            $statusCode = $this->fpm->handle([
+                'version' => '1.0',
+                'httpMethod' => 'GET',
+            ], $this->fakeContext)['statusCode'];
+            self::assertEquals(200, $statusCode);
         }
     }
 
@@ -1331,6 +1389,8 @@ Year,Make,Model
             'SCRIPT_FILENAME' => __DIR__ . '/fixtures/request.php',
             'GATEWAY_INTERFACE' => 'FastCGI/1.0',
             'FCGI_ROLE' => 'RESPONDER',
+            'LAMBDA_REQUEST_ID' => 'abc',
+            '_X_AMZN_TRACE_ID' => 'abc',
         ];
 
         // Allow to override some keys

@@ -1,15 +1,12 @@
-import { Callout, Tab, Tabs } from 'nextra/components';
-import { NextSeo } from 'next-seo';
+---
+description: "Run Symfony serverless on AWS Lambda using Bref."
+---
 
-<NextSeo description="Run Symfony serverless on AWS Lambda using Bref." />
+import { Tabs } from '../../../src/components/Tabs';
 
 # Serverless Symfony - Getting started
 
 This guide helps you run Symfony applications on AWS Lambda using Bref. These instructions are kept up to date to target the latest Symfony version.
-
-<Callout>
-    A demo application is available on GitHub at [github.com/brefphp/examples](https://github.com/brefphp/examples).
-</Callout>
 
 ## Setup
 
@@ -21,50 +18,88 @@ Next, in an existing Symfony project, install Bref and the [Symfony Bridge packa
 composer require bref/bref bref/symfony-bridge --update-with-dependencies
 ```
 
-Next, create a `serverless.yml` configuration file at the root of your project by running:
+Next, create a `serverless.yml` configuration file at the root of your project:
 
-```bash
-vendor/bin/bref init symfony
+```yml filename="serverless.yml"
+service: app # your application name (lowercase without spaces)
+
+bref:
+    # Uncomment and set your team slug if you are using Bref Cloud (`bref teams` lists them)
+    #team: my-team
+
+provider:
+    name: aws
+    region: us-east-1 # AWS region to deploy to
+    environment: # Environment variables
+        APP_ENV: prod
+
+functions:
+    # This function runs the Symfony website/API
+    web:
+        handler: public/index.php
+        runtime: php-84-fpm
+        timeout: 28 # in seconds (API Gateway HTTP APIs time out after 30 seconds)
+        events:
+            -   httpApi: '*'
+    # This function lets us run console commands in Lambda
+    console:
+        handler: bin/console
+        runtime: php-84-console
+        timeout: 120 # in seconds
+
+package:
+    patterns:
+        # Excluded files and folders for deployment
+        - '!assets/**'
+        - '!node_modules/**'
+        - '!public/build/**'
+        - '!tests/**'
+        - '!var/**'
+        # If you want to include files and folders that are part of excluded folders,
+        # add them at the end
+        - 'var/cache/prod/**'
+        - 'public/build/entrypoints.json'
+        - 'public/build/manifest.json'
+
+plugins:
+    - ./vendor/bref/bref
 ```
 
-(you can preview that file [here](https://github.com/brefphp/bref/blob/master/template/http/serverless.yml))
+You will also want to add `.serverless` to your `.gitignore`.
 
 You still have a few modifications to do on the application to make it compatible with AWS Lambda.
 
-Since [the filesystem is readonly](/docs/environment/storage.md) except for `/tmp` we need to customize where the cache and logs are stored in the `src/Kernel.php` file. This is automatically done by the bridge, you just need to use the `BrefKernel` class instead of the default `BaseKernel`:
+Since [the filesystem is readonly](/docs/environment/storage.mdx) except for `/tmp` we need to customize where the cache and logs are stored in the `src/Kernel.php` file. This is automatically done by the bridge, you just need to use the `BrefKernel` class instead of the default `BaseKernel`:
 
 ```diff filename="src/Kernel.php"
 namespace App;
 
 + use Bref\SymfonyBridge\BrefKernel;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
-use Symfony\Component\Config\Loader\LoaderInterface;
-use Symfony\Component\Config\Resource\FileResource;
-use Symfony\Component\DependencyInjection\ContainerBuilder;
 -use Symfony\Component\HttpKernel\Kernel as BaseKernel;
-use Symfony\Component\Routing\RouteCollectionBuilder;
 
 - class Kernel extends BaseKernel
 + class Kernel extends BrefKernel
 {
-    // ...
+    use MicroKernelTrait;
+}
 ```
 
 ## Deployment
 
 Let's deploy the application to AWS Lambda:
 
-<Tabs items={['Serverless CLI', 'Bref Cloud']}>
-    <Tab>
-        ```bash
-        serverless deploy
-        ```
-    </Tab>
-    <Tab>
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
         ```bash
         bref deploy
         ```
-    </Tab>
+    </Tabs.Tab>
+    <Tabs.Tab>
+        ```bash
+        serverless deploy
+        ```
+    </Tabs.Tab>
 </Tabs>
 
 When finished, the `deploy` command will show the URL of the application.
@@ -77,28 +112,14 @@ At the moment, we deployed our local codebase to Lambda. When deploying for prod
 - our local `.env` files,
 - or any other dev artifact.
 
-Follow [the deployment guide](/docs/deploy.md#deploying-for-production) for more details.
+Follow [the deployment guide](/docs/deploy#deploying-for-production) for more details.
 
 Separately, on cold starts, Symfony will boot with an empty cache directory. It will build the cache on the fly, which can take a few seconds depending on the complexity of the application.
 
 To optimize cold starts, you can deploy the application with a warm cache. In a simple application it means that the deployment script should include `cache:warmup` to look something like this:
 
-<Tabs items={['Serverless CLI', 'Bref Cloud']}>
-    <Tab>
-        ```bash
-        # Install dependencies
-        composer install --classmap-authoritative --no-dev --no-scripts
-
-        # Warmup the cache
-        bin/console cache:clear --env=prod
-
-        # Disable use of Dotenv component
-        echo "<?php return [];" > .env.local.php
-
-        serverless deploy
-        ```
-    </Tab>
-    <Tab>
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
         ```bash
         # Install dependencies
         composer install --classmap-authoritative --no-dev --no-scripts
@@ -111,8 +132,31 @@ To optimize cold starts, you can deploy the application with a warm cache. In a 
 
         bref deploy
         ```
-    </Tab>
+    </Tabs.Tab>
+    <Tabs.Tab>
+        ```bash
+        # Install dependencies
+        composer install --classmap-authoritative --no-dev --no-scripts
+
+        # Warmup the cache
+        bin/console cache:clear --env=prod
+
+        # Disable use of Dotenv component
+        echo "<?php return [];" > .env.local.php
+
+        serverless deploy
+        ```
+    </Tabs.Tab>
 </Tabs>
+
+With Dotenv disabled, Symfony no longer reads the `.env` files on Lambda: define every variable your application needs (`APP_SECRET`, `DATABASE_URL`, etc.) as environment variables of the function (`environment` in `serverless.yml`), or store it as a secret (read [Environment variables and secrets](./environment-variables.mdx)). For example, recent Symfony skeletons (like Symfony 8) need `DEFAULT_URI`, else every request fails with `Environment variable not found: "DEFAULT_URI"`:
+
+```yml filename="serverless.yml"
+provider:
+    # ...
+    environment:
+        DEFAULT_URI: 'https://example.com'
+```
 
 #### Optimizing caches
 
@@ -128,6 +172,8 @@ framework:
 
 If you don't write to such cache pool you can optimize your setup by not copying the `var/cache/pools` directory. The change below will make sure to symlink the `pools` directory.
 
+Symfony's application cache (`cache.app`) is also a filesystem cache by default. Only apply this change if `framework.cache.app` uses another adapter (for example Redis or the database, see [Caching](./caching.mdx)), otherwise `cache.app` stops caching anything.
+
 ```diff filename="src/Kernel.php"
 class Kernel extends BrefKernel
 {
@@ -142,30 +188,15 @@ class Kernel extends BrefKernel
 
 ## Troubleshooting
 
-In case your application is showing a blank page after being deployed, [have a look at the logs](../environment/logs.md).
+In case your application is showing a blank page after being deployed, [have a look at the logs](../environment/logs.mdx).
 
 ## Logs
 
 Thanks to the Bref integration, Symfony will automatically log to CloudWatch via `stderr`. You don't have to do anything.
 
-You can learn more about logs in the [Logs guide](../environment/logs.md).
+You can learn more about logs in the [Logs guide](../environment/logs.mdx).
 
-It is recommended you enable Bref's logs formatter optimized for CloudWatch:
-
-```yaml filename="config/packages/prod/monolog.yaml"
-monolog:
-    handlers:
-        file:
-            type: stream
-            level: info
-            formatter: 'Bref\Monolog\CloudWatchFormatter'
-```
-
-<Callout>
-    This formatter will be enabled by default in Bref v3.
-</Callout>
-
-With this formatter, logs will contain structured data that can be filtered in CloudWatch Logs Insights. For example, you can filter by log level or exception class.
+To improve error tracking and tracing with Sentry, install the [Sentry integration for Bref](https://docs.sentry.io/platforms/php/guides/bref/).
 
 ## Website assets
 
@@ -175,21 +206,10 @@ Have a look at the [Website guide](../use-cases/websites.mdx) to learn how to de
 
 As you may have noticed, we define a function named "console" in `serverless.yml`. That function is using the [Console runtime](../runtimes/console.mdx), which lets us run the Symfony Console on AWS Lambda.
 
-For example, to execute an `bin/console` command on Lambda, run the command below:
+For example, to execute a `bin/console` command on Lambda, run the command below:
 
-<Tabs items={['Serverless CLI', 'Bref Cloud']}>
-    <Tab>
-        ```bash
-        serverless bref:cli --args="{console command and options}"
-        ```
-
-        For example:
-
-        ```bash
-        serverless bref:cli --args="doctrine:migrations:migrate"
-        ```
-    </Tab>
-    <Tab>
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
         ```bash
         bref command "{console command and options}"
         ```
@@ -199,25 +219,21 @@ For example, to execute an `bin/console` command on Lambda, run the command belo
         ```bash
         bref command "doctrine:migrations:migrate"
         ```
-    </Tab>
+    </Tabs.Tab>
+    <Tabs.Tab>
+        ```bash
+        serverless bref:cli --args="{console command and options}"
+        ```
+
+        For example:
+
+        ```bash
+        serverless bref:cli --args="doctrine:migrations:migrate"
+        ```
+    </Tabs.Tab>
 </Tabs>
 
 For more details follow [the "Console" guide](../runtimes/console.mdx).
-
-## Logs
-
-By default, Symfony logs to `stderr`. That is great because Bref [automatically forwards `stderr` to AWS CloudWatch](/docs/environment/logs.md).
-
-However, if your application is using Monolog, you need to configure it to log to `stderr` as well:
-
-```yml filename="config/packages/prod/monolog.yaml" {6}
-monolog:
-  handlers:
-    # ...
-    nested:
-      type: stream
-      path: php://stderr
-```
 
 ## Trust API Gateway
 
@@ -237,13 +253,13 @@ framework:
 
 Note that API Gateway doesn't set the `X-Forwarded-Host` header, so we don't trust it by default. You should only whitelist this header if you set it manually,
 for example in your CloudFront configuration (this is done automatically
-in [the Cloudfront distribution deployed by Lift](../use-cases/websites.mdx)).
+in [the CloudFront distribution deployed by Lift](../use-cases/websites.mdx)).
 
 You can get more details in the [Symfony documentation](https://symfony.com/doc/current/deployment/proxies.html).
 
-<Callout>
-    Be careful with these settings if your app is also executed outside a Lambda environment (for example on a public server).
-</Callout>
+> [!TIP]
+>
+> Be careful with these settings if your app is also executed outside a Lambda environment (for example on a public server).
 
 ### Getting the user IP
 
@@ -251,6 +267,18 @@ You can get more details in the [Symfony documentation](https://symfony.com/doc/
 calling `Request::getClientIp()`. If you really need this, you will need to
 whitelist [every CloudFront IP](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html)
 in `trusted_proxies`.
+
+## Sessions
+
+By default, Symfony stores sessions in files, which end up in `/tmp` on Lambda. Each Lambda instance has its own `/tmp`: once the application runs on several instances, users are logged out at random and forms fail with "Invalid CSRF token" errors.
+
+Store sessions in a service shared by all instances instead:
+
+- the database, with [`PdoSessionHandler`](https://symfony.com/doc/current/session.html#store-sessions-in-a-relational-database-mariadb-mysql-postgresql),
+- Redis, with [`RedisSessionHandler`](https://symfony.com/doc/current/session.html#store-sessions-in-a-key-value-database-redis),
+- DynamoDB, with the session handler of the [DynamoDB cache bundle](./caching.mdx#dynamodb-cache).
+
+Stateless APIs that do not use sessions can skip this.
 
 ## The `kernel.terminate` event
 

@@ -1,13 +1,13 @@
-import { useState } from 'react';
-import { NextSeo } from 'next-seo';
+---
+description: "Calculate and control the costs of running your PHP application on AWS Lambda: budget alerts, concurrency limits, NAT Gateway, logs and data transfer."
+---
 
-<NextSeo description="Calculate the costs of running your PHP application on AWS Lambda." />
+import { Tabs } from '../../src/components/Tabs';
+import CostsCalculator from '../../src/components/CostsCalculator';
 
 # Costs of a serverless application
 
 Unlike traditional hosting, serverless hosting is billed based on usage. This means that you only pay for what you use, **down to the request**.
-
-To be clear, this means that if your application is not used, you don't pay anything.
 
 On AWS Lambda, you pay for:
 
@@ -18,287 +18,138 @@ There are no costs when the PHP application is waiting between requests (or jobs
 
 For some use cases it has interesting consequences: 1 job running for 10 minutes has about the same costs as 600 jobs running for 1 second in parallel.
 
+Lambda, API Gateway and SQS are billed per use: an application that receives no traffic costs nothing on those services. Databases and NAT Gateways are billed per hour, whether they are used or not.
+
 ## Costs calculator
 
 Use the calculator below to estimate the costs of running your PHP application serverless on AWS Lambda.
 
-<Calculator />
+<CostsCalculator />
 
-export function Calculator() {
-    const lambdaFreeTierRequests = 1000000;
-    const lambdaFreeTierDuration = 400000;
-    const lambdaCostPerRequest = 0.2 / 1000000;
-    const lambdaCostPerGbS = 0.0000133334; // ARM
+## Other AWS costs
 
-    const apiGatewayFreeTierRequests = 1000000;
-    const apiGatewayCostPerRequest = 1 / 1000000;
+The prices below are those of the `us-east-1` region. Other regions can be more expensive, see the pricing page of each AWS service.
 
-    const cloudfrontFreeTierRequests = 10000000;
-    const cloudfrontFreeTierBandwidth = 1000;
-    const cloudfrontCostPerRequest = 0.012 / 10000;
-    const cloudfrontCostPerGb = 0.085;
+### NAT Gateway
 
-    const s3FreeRequests = 20000;
-    const s3CostPerRequest = 0.0004 / 1000;
+Lambda functions that connect to a database in a VPC need a NAT Gateway to access the internet (see [VPC databases](./environment/database.mdx#vpc-databases-private-network)). A NAT Gateway costs $0.045 per hour (about $33 per month), plus $0.005 per hour for its public IPv4 address, even when the application receives no traffic. It also costs $0.045 per GB of data going through it, including the calls from Lambda to AWS services like S3 or SQS.
 
-    const sqsFreeTierRequests = 1000000;
-    const sqsCostPerRequest = 0.4 / 1000000;
+To reduce these costs:
 
-    const rdsStorageFreeTier = 20;
-    const rdsStorageCostPerGb = 0.115;
-    const rdsInstanceCost = {
-        'db.t4g.micro': 0.016,
-        'db.t4g.small': 0.032,
-        'db.t4g.medium': 0.065,
-        'db.t4g.large': 0.129,
-        'db.t4g.xlarge': 0.258,
-        'db.t4g.2xlarge': 0.517,
-    };
-    const rdsInstanceDescription = {
-        'db.t4g.micro': '1 vCPU, 1GB RAM',
-        'db.t4g.small': '1 vCPU, 2GB RAM',
-        'db.t4g.medium': '2 vCPU, 4GB RAM',
-        'db.t4g.large': '2 vCPU, 8GB RAM',
-        'db.t4g.xlarge': '4 vCPU, 16GB RAM',
-        'db.t4g.2xlarge': '8 vCPU, 32GB RAM',
-    };
-    const natGatewayCost = 0.045 * 24 * 30;
-    const natInstanceCost = 0.0042 * 24 * 30;
+- Use a database that does not need a VPC: [Aurora DSQL](./environment/database-dsql.mdx), [PlanetScale](./environment/database-planetscale.mdx) or an [internet-accessible database](./environment/database.mdx#internet-accessible-databases).
+- Share one VPC and its NAT Gateway between applications and environments.
+- Add gateway VPC endpoints for S3 and DynamoDB: they are free, and the traffic to these services no longer goes through the NAT Gateway. Networks created by Bref Cloud include them.
+- Use a NAT instance instead of a NAT Gateway for small applications (see [VPC databases](./environment/database.mdx#vpc-databases-private-network)).
 
-    const [ httpRequests, setHttpRequests ] = useState(100000);
-    const [ httpDuration, setHttpDuration ] = useState(100);
-    const [ assetsRequests, setAssetsRequests ] = useState(0);
-    const [ bandwidth, setBandwidth ] = useState(0);
-    const [ cacheHit, setCacheHit ] = useState(90);
-    const [ jobs, setJobs ] = useState(0);
-    const [ database, setDatabase ] = useState(undefined);
-    const [ databaseSize, setDatabaseSize ] = useState(20);
-    const [ natType, setNatType ] = useState('natInstance');
-    const [ jobDuration, setJobDuration ] = useState(50);
+### Logs
 
-    // Calculate costs
-    const lambdaInvocations = Number(httpRequests) + Number(jobs);
-    const lambdaGbS = httpRequests * httpDuration / 1000 + jobs * jobDuration / 1000;
-    const lambdaCost = Math.max(0, (lambdaInvocations - lambdaFreeTierRequests) * lambdaCostPerRequest)
-        + Math.max(0, (lambdaGbS - lambdaFreeTierDuration) * lambdaCostPerGbS);
-    const apiGatewayCost = Math.max(0, (httpRequests - apiGatewayFreeTierRequests) * apiGatewayCostPerRequest);
-    const cloudfrontRequestsCost = Math.max(0, (assetsRequests - cloudfrontFreeTierRequests) * cloudfrontCostPerRequest);
-    const cloudfrontBandwidthCost = Math.max(0, (bandwidth - cloudfrontFreeTierBandwidth) * cloudfrontCostPerGb);
-    const cloudfrontCost = cloudfrontRequestsCost + cloudfrontBandwidthCost;
-    const requestsHittingS3 = assetsRequests * cacheHit / 100;
-    const s3Cost = Math.max(0, (requestsHittingS3 - s3FreeRequests) * s3CostPerRequest);
-    const numberOfSqsRequestsPerJob = 3; // Send, receive, delete
-    const sqsCost = Math.max(0, (jobs * numberOfSqsRequestsPerJob - sqsFreeTierRequests) * sqsCostPerRequest);
-    const rdsCost = database ? rdsInstanceCost[database] * 24 * 30 + Math.max(0, (databaseSize - rdsStorageFreeTier) * rdsStorageCostPerGb) : 0;
-    const natCost = (database && natType) ? (natType === 'natInstance' ? natInstanceCost : natGatewayCost) : 0;
+CloudWatch Logs bills the logs written by your application: $0.50 per GB ingested, plus $0.03 per GB stored per month. Lambda log groups never expire by default: set a [log retention](./environment/logs.mdx#log-retention) with the `logRetentionInDays` option to limit storage costs.
 
-    const totalCost = lambdaCost + apiGatewayCost + cloudfrontCost + s3Cost + sqsCost + rdsCost + natCost;
+Logs are not included in the calculator below. For applications that write a lot of logs, they can be a significant part of the bill.
 
-    function smallApi() {
-        setHttpRequests(100000);
-        setHttpDuration(100);
-        setAssetsRequests(0);
-        setBandwidth(0);
-    }
-    function largeApi() {
-        setHttpRequests(5000000);
-        setHttpDuration(100);
-        setAssetsRequests(0);
-        setBandwidth(0);
-    }
-    function smallWebsite() {
-        setHttpRequests(100000);
-        setHttpDuration(200);
-        setAssetsRequests(100000);
-        setBandwidth(2);
-        setCacheHit(90);
-    }
-    function largeWebsite() {
-        setHttpRequests(5000000);
-        setHttpDuration(200);
-        setAssetsRequests(5000000);
-        setBandwidth(100);
-        setCacheHit(90);
-    }
+### Data transfer
 
-    return (
-        <div className="mt-6">
-            <Section title="Presets">
-                <div className="mt-4 grid grid-cols-4 gap-4">
-                    <Button onClick={smallApi}>Small API</Button>
-                    <Button onClick={largeApi}>Large API</Button>
-                    <Button onClick={smallWebsite}>Small website</Button>
-                    <Button onClick={largeWebsite}>Large website</Button>
-                </div>
-            </Section>
+Data sent from AWS to the internet (HTTP responses, files downloaded from S3) costs $0.09 per GB, after 100 GB free each month across all AWS services.
 
-            <Section title="HTTP backend (assets excluded)">
-                <Field title="HTTP requests per month">
-                    <InputField type="number" value={httpRequests} valueSetter={setHttpRequests} />
-                </Field>
-                <Field title="Average execution time (ms)">
-                    <InputField type="number" value={httpDuration} valueSetter={setHttpDuration} />
-                </Field>
-            </Section>
+## Budget alerts
 
-            <Section title="Website assets">
-                <Field title="Asset requests per month (backend excluded)">
-                    <InputField type="number" value={assetsRequests} valueSetter={setAssetsRequests} />
-                </Field>
-                <Field title="Total bandwidth (backend included, in GB)">
-                    <InputField type="number" value={bandwidth} valueSetter={setBandwidth} />
-                </Field>
-                <Field title="CDN cache hit rate (%)">
-                    <InputField type="number" value={cacheHit} valueSetter={setCacheHit} min="0" max="100" />
-                </Field>
-            </Section>
+To get billing alerts, create a budget with AWS Budgets: AWS sends an email when the costs of the AWS account exceed an amount, or are forecast to exceed it by the end of the month. Budgets with email alerts are free.
 
-            <Section title="Asynchronous jobs">
-                <Field title="Jobs per month">
-                    <InputField type="number" value={jobs} valueSetter={setJobs} />
-                </Field>
-                <Field title="Average execution time per job (ms)">
-                    <InputField type="number" value={jobDuration} valueSetter={setJobDuration} />
-                </Field>
-            </Section>
+A budget does not stop or limit anything, it only sends alerts. AWS updates budget data up to three times a day, so an alert can arrive hours after the costs were incurred.
 
-            <Section title="Database (MySQL or PostgreSQL)">
-                <Field title="Instance size">
-                    <SelectField value={database} valueSetter={setDatabase}>
-                        <option value="">None</option>
-                        {Object.entries(rdsInstanceDescription)
-                            .map(([instance, description]) => <option value={instance}>{description} ({instance})</option>)}
-                    </SelectField>
-                </Field>
-                {database && <Field title="Database size (storage in GB)">
-                    <InputField type="number" value={databaseSize} valueSetter={setDatabaseSize} />
-                </Field>}
-                {database && <Field title="NAT Gateway type">
-                    <SelectField value={natType} valueSetter={setNatType}>
-                        <option value="natInstance">NAT instance (for smaller applications)</option>
-                        <option value="natGateway">Managed NAT Gateway (intensive production workloads)</option>
-                        <option value="">None (database outside a VPC)</option>
-                    </SelectField>
-                </Field>}
-            </Section>
+### Creating a budget in the AWS console
 
-            <Section title="Monthly costs (free tier included)">
-                <Field title="AWS Lambda costs">
-                    <PlainTextField>${lambdaCost.toFixed(2)}</PlainTextField>
-                </Field>
-                <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    Assumptions: 1024MB of memory (Bref default config) and ARM CPUs.
-                </div>
-                <Field title="API Gateway costs">
-                    <PlainTextField>${apiGatewayCost.toFixed(2)}</PlainTextField>
-                </Field>
-                <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    Assumptions: API Gateway v2. Lambda Function URL could be used instead of API Gateway to reduce costs.
-                </div>
-                {assetsRequests > 0 && <Field title="CloudFront CDN costs">
-                    <PlainTextField>${cloudfrontCost.toFixed(2)}</PlainTextField>
-                </Field>}
-                {assetsRequests > 0 && <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    CloudFront costs can vary depending on the use case (e.g. number and size of assets, serving images, streaming videos…).
-                    Browser caching can be used to reduce costs on high traffic websites.
-                    Cloudflare can also be considered as an alternative to CloudFront.
-                </div>}
-                {assetsRequests > 0 && <Field title="S3 costs">
-                    <PlainTextField>${s3Cost.toFixed(2)}</PlainTextField>
-                </Field>}
-                {assetsRequests > 0 && <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    S3 is used to store assets.
-                </div>}
-                {jobs > 0 && <Field title="SQS costs">
-                    <PlainTextField>${sqsCost.toFixed(2)}</PlainTextField>
-                </Field>}
-                {jobs > 0 && <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    Assumptions: Standard SQS queue.
-                </div>}
-                {database && <Field title="Database costs">
-                    <PlainTextField>${rdsCost.toFixed(2)}</PlainTextField>
-                </Field>}
-                {database && <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    Costs vary depending on the use case. Aurora Serverless can be considered, as well as reserved RDS instances for lower costs.
-                    {' '}
-                    <a href="/docs/environment/database-planetscale">PlanetScale</a> can also be considered as an alternative to RDS.
-                </div>}
-                {database && <Field title="NAT Gateway costs">
-                    <PlainTextField>${natCost.toFixed(2)}</PlainTextField>
-                </Field>}
-                {database && <div className="text-xs text-gray-500 pb-1.5 sm:pb-2">
-                    NAT Gateway is necessary when using a database in a private VPC (virtual network).
-                    Data transfer cost is excluded.
-                </div>}
-            </Section>
+1. Open the [Billing and Cost Management console](https://console.aws.amazon.com/cost-management/) and click "Budgets" in the menu.
+2. Click "Create budget", select "Use a template (simplified)" and the "Monthly cost budget" template.
+3. Enter the monthly amount and the email addresses to notify, then click "Create budget".
 
-            <div className="mt-6 sm:grid sm:grid-cols-5 sm:items-start sm:gap-4 sm:py-2">
-                <div className="block sm:col-span-2 text-xl font-extrabold leading-6 sm:pt-1.5">
-                    Total AWS costs
-                </div>
-                <div className="mt-2 sm:col-span-3 sm:mt-0 py-1.5 sm:leading-6 text-xl font-extrabold">
-                    ${totalCost.toFixed(2)}/month
-                </div>
-            </div>
-            <div className="mt-4 text-xs text-gray-500 pb-1.5 sm:pb-2">
-                <div>
-                    The calculator takes into account the AWS free tier (except the free tier that expires after 12 months).
-                    It uses prices for the us-east-1 region. Other regions can have slightly higher costs (a few percents usually).
-                </div>
-                <div className="mt-1">
-                    Costs can vary at scale and can be optimized in numerous ways.
-                    For a cost-optimized architecture tailored to your needs, <a href="mailto:matthieu@bref.sh">get in touch</a>.
-                </div>
-            </div>
-        </div>
-    )
-}
+AWS sends a verification email to each new address: the address receives alerts only after the recipient clicks the link in that email and signs in to the AWS account.
 
-export function Section({ children, title, ...props }) {
-    return <>
-        <h2 className="mt-8 text-base font-bold leading-7 pb-2 border-b border-gray-900/10">
-            {title}
-        </h2>
-        <div className="mt-2 space-y-8 pb-12 sm:space-y-0 sm:pb-0">
-            {children}
-        </div>
-    </>
-}
+### Creating a budget in serverless.yml
 
-export function Field({ children, title, ...props }) {
-    return <div className="sm:grid sm:grid-cols-5 sm:items-start sm:gap-4 sm:py-2">
-        <label className="block sm:col-span-2 text-sm font-medium leading-6 sm:pt-1.5">
-            {title}
-        </label>
-        <div className="mt-2 sm:col-span-3 sm:mt-0">
-            {children}
-        </div>
-    </div>
-}
+<Tabs items={['Bref Cloud', 'Serverless CLI']}>
+    <Tabs.Tab>
+        Bref Cloud cannot deploy an AWS Budgets resource from `serverless.yml`: create the budget [in the AWS console](#creating-a-budget-in-the-aws-console).
+    </Tabs.Tab>
+    <Tabs.Tab>
+        A budget can be declared as an `AWS::Budgets::Budget` CloudFormation resource in `serverless.yml`. A budget covers the whole AWS account, but each environment (stage) deploys its own copy of `serverless.yml`: the `IsProduction` condition below creates the budget only in the `prod` environment.
 
-export function Button({ children, ...props }) {
-    return <button
-        className="inline-flex justify-center rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-        {...props}
-    >
-        {children}
-    </button>
-}
+        ```yml filename="serverless.yml"
+        resources:
+            Conditions:
+                IsProduction: !Equals ['${sls:stage}', 'prod']
+            Resources:
+                MonthlyBudget:
+                    Type: AWS::Budgets::Budget
+                    Condition: IsProduction
+                    Properties:
+                        Budget:
+                            BudgetName: my-app-monthly
+                            BudgetType: COST
+                            TimeUnit: MONTHLY
+                            BudgetLimit:
+                                Amount: 100
+                                Unit: USD
+                        NotificationsWithSubscribers:
+                            # The costs exceed 80% of the budget
+                            -   Notification:
+                                    NotificationType: ACTUAL
+                                    ComparisonOperator: GREATER_THAN
+                                    Threshold: 80
+                                Subscribers:
+                                    -   SubscriptionType: EMAIL
+                                        Address: alerts@example.com
+                            # The costs are forecast to exceed the budget by the end of the month
+                            -   Notification:
+                                    NotificationType: FORECASTED
+                                    ComparisonOperator: GREATER_THAN
+                                    Threshold: 100
+                                Subscribers:
+                                    -   SubscriptionType: EMAIL
+                                        Address: alerts@example.com
+        ```
 
-export function InputField({ children, value, valueSetter, ...props }) {
-    return <input {...props} className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:max-w-xs sm:text-sm sm:leading-6"
-                  value={value}
-                  onChange={e => valueSetter(e.target.value)}/>
-}
+        Thresholds are percentages of the budget amount. Email addresses must be verified, like in the console. Read the [`AWS::Budgets::Budget` reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-budgets-budget.html) for all options.
+    </Tabs.Tab>
+</Tabs>
 
-export function SelectField({ children, value, valueSetter, ...props }) {
-    return <select type="text" {...props} className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:max-w-xs sm:text-sm sm:leading-6"
-                  value={value}
-                  onChange={e => valueSetter(e.target.value)}>{children}</select>;
-}
+## Limiting scaling
 
-export function PlainTextField({ children, ...props }) {
-    return <div {...props} className="py-1.5 sm:text-sm sm:leading-6">
-        {children}
-    </div>
-}
+Lambda starts one instance per concurrent request, up to the concurrency limit of the AWS account (1,000 per region by default). A traffic spike, a bot or a bug can run many instances at once. Limit how far an application can scale to cap its costs and to protect the database.
+
+### Reserved concurrency
+
+Set the maximum number of instances of a function with the `reservedConcurrency` option:
+
+```yml filename="serverless.yml"
+functions:
+    web:
+        # ...
+        reservedConcurrency: 50
+```
+
+Requests above that limit are throttled: HTTP requests fail with a 503 error instead of starting more instances. Reserved concurrency is free. It also reserves that capacity for the function: the other functions of the account share the rest, and AWS keeps 100 of the default 1,000 for the functions without reserved concurrency. Read more about [database connections at scale](./environment/database.mdx#connections-at-scale).
+
+`reservedConcurrency: 0` stops a function: every invocation is throttled. To restore it, remove the option and deploy again.
+
+New AWS accounts start with a lower concurrency limit, which AWS raises automatically with usage. With a low limit, the deployment fails with "Specified ReservedConcurrentExecutions for function decreases account's UnreservedConcurrentExecution below its minimum value". Check the "Concurrent executions" quota of Lambda in the [Service Quotas console](https://console.aws.amazon.com/servicequotas/home/services/lambda/quotas) and request an increase.
+
+For SQS queue workers, limit the concurrency of the queue instead: the `maxConcurrency` option of the [Lift `queue` construct](https://github.com/getlift/lift/blob/master/docs/queue.md#max-concurrency), or the [`maximumConcurrency` option](https://github.com/oss-serverless/osls/blob/4.x/docs/events/sqs.md#setting-the-maximum-concurrency) of `sqs` events. Lambda then invokes fewer workers at once without throttling them, and this setting does not reserve any capacity.
+
+### API Gateway throttling
+
+To reject excess HTTP requests before they reach Lambda, set a rate limit on the HTTP API (`httpApi` events). `serverless.yml` has no option for it: override the `HttpApiStage` resource generated by `serverless.yml` in `resources.extensions`:
+
+```yml filename="serverless.yml"
+resources:
+    extensions:
+        HttpApiStage:
+            Properties:
+                DefaultRouteSettings:
+                    ThrottlingRateLimit: 100 # requests per second
+                    ThrottlingBurstLimit: 200 # requests at once
+```
+
+Requests above the limit get a `429 Too Many Requests` response and do not invoke Lambda. AWS applies these limits on a best-effort basis. The limit applies to all clients together: it is not a rate limit per user or per IP address.
+
+If `provider.httpApi.metrics` is enabled, also set `DetailedMetricsEnabled: true` in `DefaultRouteSettings`: the override replaces the whole `DefaultRouteSettings` property. Read more about [overriding resources](https://github.com/oss-serverless/osls/blob/4.x/docs/guides/resources.md#override-aws-cloudformation-resource).

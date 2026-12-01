@@ -2,12 +2,10 @@
 
 namespace Bref\Test\ConsoleRuntime;
 
-use Bref\Bref;
 use Bref\ConsoleRuntime\CommandFailed;
 use Bref\ConsoleRuntime\Main;
 use Bref\Test\RuntimeTestCase;
 use Bref\Test\Server;
-use Exception;
 
 class MainTest extends RuntimeTestCase
 {
@@ -17,16 +15,6 @@ class MainTest extends RuntimeTestCase
 
         putenv('LAMBDA_TASK_ROOT=' . __DIR__);
         putenv('_HANDLER=console.php');
-    }
-
-    public function test startup hook is called()
-    {
-        Bref::beforeStartup(function () {
-            throw new Exception('This should be called');
-        });
-
-        $this->expectExceptionMessage('This should be called');
-        Main::run();
     }
 
     public function test happy path()
@@ -76,5 +64,41 @@ class MainTest extends RuntimeTestCase
         // Check the content of the result can be decoded
         $result = json_decode($eventResponse->getBody()->__toString(), true, 512, JSON_THROW_ON_ERROR);
         $this->assertEquals(0, $result['exitCode']);
+    }
+
+    public function test invalid UTF8 in the output is replaced()
+    {
+        $this->givenAnEvent('invalid-utf8');
+
+        try {
+            Main::run();
+        } catch (\Throwable) {
+            // Needed because `run()` is an infinite loop and will fail eventually
+        }
+
+        $this->assertInvocationResult([
+            'exitCode' => 0,
+            'output' => "Invalid UTF-8: ?1\n",
+        ]);
+    }
+
+    public function test trimming the output never fails on a character cut in half()
+    {
+        $this->givenAnEvent('flood-multibyte');
+
+        try {
+            Main::run();
+        } catch (\Throwable) {
+            // Needed because `run()` is an infinite loop and will fail eventually
+        }
+
+        $requests = Server::received();
+        $this->assertCount(2, $requests);
+
+        [, $eventResponse] = $requests;
+        $this->assertStringEndsWith('/response', $eventResponse->getUri()->getPath());
+        $result = json_decode($eventResponse->getBody()->__toString(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertEquals(0, $result['exitCode']);
+        $this->assertStringEndsWith('€€€', $result['output']);
     }
 }
